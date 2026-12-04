@@ -154,11 +154,10 @@ impl Criterion {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let cell_text = match v {
-                    Value::Text(t) => Some(t.to_string()),
-                    _ => None,
+                let m = match v {
+                    Value::Text(t) => wildcard_match(pat, t),
+                    _ => false,
                 };
-                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
@@ -179,26 +178,31 @@ impl Criterion {
 
     /// Whether a cell value satisfies the criterion.
     pub(crate) fn matches(&self, v: &Value) -> bool {
+        // Borrow the cell value; only an array (its first element) needs an owned copy.
+        let first;
         let v = match v {
-            Value::Array(a) => a.data.first().cloned().unwrap_or(Value::Empty),
-            other => other.clone(),
+            Value::Array(a) => {
+                first = a.data.first().cloned().unwrap_or(Value::Empty);
+                &first
+            }
+            other => other,
         };
         if self.bare_empty {
-            return matches!(&v, Value::Empty) || matches!(&v, Value::Text(t) if t.is_empty());
+            return matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty());
         }
         match &self.operand {
-            Operand::Blank => self.matches_blank(&v),
-            Operand::Number(n) => self.matches_number(&v, *n),
-            Operand::Bool(b) => match &v {
+            Operand::Blank => self.matches_blank(v),
+            Operand::Number(n) => self.matches_number(v, *n),
+            Operand::Bool(b) => match v {
                 Value::Bool(x) => cmp_op(self.op, x.cmp(b)),
                 _ => self.op == Op::Ne,
             },
-            Operand::Error(e) => match &v {
+            Operand::Error(e) => match v {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat) => self.matches_text(&v, pat),
-            Operand::CutText(kept) => self.matches_cut_text(&v, kept),
+            Operand::Text(pat) => self.matches_text(v, pat),
+            Operand::CutText(kept) => self.matches_cut_text(v, kept),
         }
     }
 }
@@ -274,6 +278,11 @@ pub(crate) fn has_wildcards(pattern: &str) -> bool {
 
 /// Case-insensitive whole-text match with `*`, `?` and `~` escapes.
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
+    // No `*`, `?` or `~`: a case-insensitive comparison, without building tokens or a lowered
+    // copy of the text (COUNTIFS/SUMIFS call this once per cell of the criteria range).
+    if !pattern.contains(['*', '?', '~']) {
+        return pattern.chars().map(lower_char).eq(text.chars().map(lower_char));
+    }
     let p = tokenize(pattern);
     let t = lower_chars(text);
     let mut budget = MAX_STEPS;
@@ -382,6 +391,30 @@ pub(crate) fn lookup_equal(needle: &Value, hay: &Value, wild: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn literal_patterns_match_like_the_tokenized_matcher() {
+        // The no-wildcard fast path must agree with the general matcher (case folding, `İ`,
+        // Hangul, empty text, different lengths).
+        let cases = [
+            ("서울", "서울"),
+            ("서울", "서울시"),
+            ("Seoul", "SEOUL"),
+            ("abc", "ab"),
+            ("", ""),
+            ("", "a"),
+            ("İstanbul", "istanbul"),
+            ("ΣΊΣΥΦΟΣ", "σίσυφοσ"),
+            ("영업1팀", "영업1팀 "),
+        ];
+        for (p, t) in cases {
+            let general = {
+                let mut budget = MAX_STEPS;
+                match_from(&tokenize(p), &lower_chars(t), true, &mut budget).is_some()
+            };
+            assert_eq!(wildcard_match(p, t), general, "pattern {p:?} text {t:?}");
+        }
+    }
     use super::*;
 
     fn m(c: &str, v: Value) -> bool {
