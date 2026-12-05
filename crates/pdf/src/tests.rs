@@ -895,6 +895,17 @@ fn ascii_info_strings_stay_literal_and_escaped() {
 }
 
 #[test]
+fn an_embedder_names_the_producer_and_creator() {
+    let mut doc = PdfDoc::new();
+    doc.add_page(200.0, 200.0);
+    doc.info.producer = "Acme PDF".into();
+    doc.info.creator = "Acme".into();
+    let pdf = doc.finish().unwrap();
+    assert!(find(&pdf, b"/Producer (Acme PDF) /Creator (Acme)").is_some());
+    assert!(find(&pdf, b"GridCraft").is_none());
+}
+
+#[test]
 fn info_strings_are_capped() -> Result<(), Box<dyn Error>> {
     let mut doc = PdfDoc::new();
     doc.add_page(200.0, 200.0);
